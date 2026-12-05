@@ -1,6 +1,6 @@
 # GamaKay TK68 Linux CLI Controller (`0461:4002` / `0461:4003`)
 
-First native, zero-dependency Linux CLI controller for the original **GamaKay TK68** mechanical keyboard (RongYuan controller `0461:4002` / `0461:4003`).
+Complete native Linux port of the official **GamaKay TK68** driver (RongYuan controller `0461:4002` / `0461:4003`), built as a zero-dependency CLI controller (RongYuan controller `0461:4002` / `0461:4003`).
 
 No Wine, no Windows VM, no Electron bloat, and no third-party Python packages — communicates directly with the keyboard's EEPROM via the Linux kernel `hidraw` `HIDIOCSFEATURE` / `HIDIOCGFEATURE` `ioctl` interface.
 
