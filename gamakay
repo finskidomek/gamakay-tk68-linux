@@ -102,7 +102,8 @@ def parse_color(color_str):
 
 def cmd_status(dev):
     rep = send_feature(dev, build_packet_se([CMD_GET_LEDPARAM]), read_reply=True)
-    print(f"Urządzenie: {dev} (GamaKay TK68 0461:4002)")
+    print("\n=== GamaKay TK68 (0461:4002) ===")
+    print(f"  Interfejs : {dev}")
     if rep and rep[1] == CMD_GET_LEDPARAM:
         mode_id = rep[2]
         mode_name = next((k for k, v in EFFECTS.items() if v == mode_id), f"unknown({mode_id})")
@@ -111,7 +112,15 @@ def cmd_status(dev):
         is_rainbow = (rep[5] & 0x0F) == DAZZLE
         r, g, b = rep[6], rep[7], rep[8]
         color_txt = "tęcza (DAZZLE)" if is_rainbow else f"#{r:02x}{g:02x}{b:02x}"
-        print(f"Tryb LED: {mode_name} | Kolor: {color_txt} | Jasność: {brightness}/4 | Prędkość: {speed}/4")
+        print(f"  Tryb LED  : {mode_name}")
+        print(f"  Kolor     : {color_txt}")
+        print(f"  Jasność   : {brightness}/4")
+        print(f"  Prędkość  : {speed}/4")
+    print("\nPrzykłady użycia:")
+    print('  gamakay color "#00ffff"              # stały kolor RGB')
+    print('  gamakay mode breath -c "#ff0055"     # efekt w wybranym kolorze')
+    print('  gamakay mode wave -s 3 -b 4          # animacja tęczy (prędkość 3, jasność 4)')
+    print('  gamakay reset                        # sprzętowy reset klawiatury\n')
 
 def cmd_reset(dev):
     send_feature(dev, build_packet_se([CMD_RESET_HARD]))
