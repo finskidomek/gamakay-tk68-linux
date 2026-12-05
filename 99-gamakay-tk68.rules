@@ -1,0 +1,3 @@
+# GamaKay TK68 / LK67 (RongYuan 0461:4002 & 0461:4003) - non-root hidraw access
+KERNEL=="hidraw*", ATTRS{idVendor}=="0461", ATTRS{idProduct}=="4002", MODE="0660", GROUP="input", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="0461", ATTRS{idProduct}=="4003", MODE="0660", GROUP="input", TAG+="uaccess"

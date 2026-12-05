@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""
+GamaKay TK68 (0461:4002 / 0461:4003) Linux CLI Controller (v1.2.0)
+Zero-dependency hardware reset, RGB color, lighting effects & EEPROM status via Linux hidraw ioctl.
+"""
+
+import argparse
+import fcntl
+import glob
+import os
+import sys
+import time
+
+VENDOR_ID = "00000461"
+PRODUCT_IDS = ("00004002", "00004003")
+
+HIDIOCSFEATURE_65 = 0xC0414806
+HIDIOCGFEATURE_65 = 0xC0414807
+
+CMD_RESET_HARD   = 0x02
+CMD_SET_LEDPARAM = 0x07
+CMD_GET_LEDPARAM = 0x87
+
+DAZZLE = 6
+NORMAL = 7
+
+EFFECTS = {
+    "off": 0,
+    "static": 1,
+    "breath": 2,
+    "neon": 3,
+    "wave": 4,
+    "ripple": 5,
+    "raindrop": 6,
+    "snake": 7,
+    "press": 8,
+    "converge": 9,
+    "sine": 10,
+    "kaleidoscope": 11,
+    "linewave": 12,
+    "laser": 14,
+    "circle": 15,
+    "dazzling": 16,
+}
+
+def find_control_device():
+    for sys_path in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
+        uevent_path = os.path.join(sys_path, "device", "uevent")
+        try:
+            with open(uevent_path, "r", encoding="utf-8") as f:
+                content = f.read().upper()
+            if VENDOR_ID in content and any(pid in content for pid in PRODUCT_IDS) and "INPUT0" in content:
+                return os.path.join("/dev", os.path.basename(sys_path))
+        except OSError:
+            continue
+    return None
+
+def build_packet_se(payload_bytes):
+    buf = bytearray(65)
+    buf[0] = 0x00
+    for idx, val in enumerate(payload_bytes):
+        if idx < 7:
+            buf[idx + 1] = val & 0xFF
+    buf[8] = (0xFF - (sum(buf[1:8]) & 0xFF)) & 0xFF
+    return buf
+
+def build_packet_ei(payload_bytes):
+    buf = bytearray(65)
+    buf[0] = 0x00
+    for idx, val in enumerate(payload_bytes):
+        if idx < 8:
+            buf[idx + 1] = val & 0xFF
+    buf[9] = (0xFF - (sum(buf[1:9]) & 0xFF)) & 0xFF
+    return buf
+
+def send_feature(dev_path, buf, read_reply=False):
+    fd = os.open(dev_path, os.O_RDWR)
+    try:
+        fcntl.ioctl(fd, HIDIOCSFEATURE_65, buf)
+        if read_reply:
+            time.sleep(0.08)
+            reply = bytearray(65)
+            reply[0] = 0x00
+            fcntl.ioctl(fd, HIDIOCGFEATURE_65, reply)
+            return reply
+    finally:
+        os.close(fd)
+    return None
+
+def parse_color(color_str):
+    s = color_str.strip().lstrip("#")
+    if len(s) == 6:
+        r, g, b = int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
+    else:
+        parts = [int(x) for x in color_str.replace(",", " ").split()]
+        if len(parts) != 3:
+            raise ValueError("Podaj kolor jako #RRGGBB (np. #00ffff) lub R,G,B (np. 0,255,255)")
+        r, g, b = parts
+    if (r, g, b) == (255, 255, 255):
+        r, g, b = 250, 254, 250
+    return max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b))
+
+def cmd_status(dev):
+    rep = send_feature(dev, build_packet_se([CMD_GET_LEDPARAM]), read_reply=True)
+    print(f"Urządzenie: {dev} (GamaKay TK68 0461:4002)")
+    if rep and rep[1] == CMD_GET_LEDPARAM:
+        mode_id = rep[2]
+        mode_name = next((k for k, v in EFFECTS.items() if v == mode_id), f"unknown({mode_id})")
+        speed = 5 - rep[3]
+        brightness = rep[4]
+        is_rainbow = (rep[5] & 0x0F) == DAZZLE
+        r, g, b = rep[6], rep[7], rep[8]
+        color_txt = "tęcza (DAZZLE)" if is_rainbow else f"#{r:02x}{g:02x}{b:02x}"
+        print(f"Tryb LED: {mode_name} | Kolor: {color_txt} | Jasność: {brightness}/4 | Prędkość: {speed}/4")
+
+def cmd_reset(dev):
+    send_feature(dev, build_packet_se([CMD_RESET_HARD]))
+    print("Wysłano sprzętowy reset klawiatury GamaKay TK68.")
+
+def cmd_led(dev, mode, rgb=None, brightness=4, speed=3, rainbow=False):
+    mode_id = EFFECTS[mode]
+    b_val = max(0, min(4, brightness))
+    s_val = 5 - max(0, min(4, speed))
+    dazzle_flag = DAZZLE if (rainbow or rgb is None) else NORMAL
+    r, g, b = rgb if rgb is not None else (0, 255, 255)
+
+    buf = build_packet_ei([CMD_SET_LEDPARAM, mode_id, s_val, b_val, dazzle_flag, r, g, b])
+    send_feature(dev, buf)
+
+    color_info = "tęcza" if dazzle_flag == DAZZLE else f"#{r:02x}{g:02x}{b:02x}"
+    print(f"Ustawiono tryb '{mode}' (kolor: {color_info}, jasność: {b_val}/4, prędkość: {5 - s_val}/4).")
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="gamakay",
+        description="Sterownik CLI dla klawiatury GamaKay TK68 (reset, kolory RGB, tryby LED).",
+    )
+    subparsers = parser.add_subparsers(dest="command")
+
+    subparsers.add_parser("reset", help="Sprzętowy reset klawiatury (naprawia zawieszone klawisze/LED)")
+    subparsers.add_parser("status", help="Odczytaj bieżący tryb LED i kolor z pamięci EEPROM")
+
+    p_color = subparsers.add_parser("color", help="Ustaw jednolity kolor RGB (np. #00ffff lub 255,0,128)")
+    p_color.add_argument("value", help="Kolor w formacie #RRGGBB lub R,G,B")
+    p_color.add_argument("-b", "--brightness", type=int, default=4, help="Jasność 0..4 (domyślnie 4)")
+
+    p_mode = subparsers.add_parser("mode", help="Ustaw tryb animacji LED")
+    p_mode.add_argument("name", choices=list(EFFECTS.keys()), help="Nazwa trybu podświetlenia")
+    p_mode.add_argument("-c", "--color", help="Opcjonalny kolor #RRGGBB (brak = tryb tęczy)")
+    p_mode.add_argument("-b", "--brightness", type=int, default=4, help="Jasność 0..4 (domyślnie 4)")
+    p_mode.add_argument("-s", "--speed", type=int, default=3, help="Prędkość 0..4 (domyślnie 3)")
+
+    args = parser.parse_args()
+    dev = find_control_device()
+    if not dev:
+        print("Nie wykryto interfejsu sterującego GamaKay TK68 (0461:4002).", file=sys.stderr)
+        sys.exit(1)
+
+    if args.command == "status":
+        cmd_status(dev)
+    elif args.command == "color":
+        rgb = parse_color(args.value)
+        cmd_led(dev, "static", rgb=rgb, brightness=args.brightness, rainbow=False)
+    elif args.command == "mode":
+        rgb = parse_color(args.color) if args.color else None
+        cmd_led(dev, args.name, rgb=rgb, brightness=args.brightness, speed=args.speed, rainbow=(rgb is None))
+    else:
+        cmd_reset(dev)
+
+if __name__ == "__main__":
+    main()
