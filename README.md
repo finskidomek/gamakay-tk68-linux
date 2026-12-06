@@ -41,7 +41,10 @@ gamakay mode breath -c "#00ffff" -s 2 -b 4
 gamakay mode wave -s 3 -b 4
 gamakay mode off
 
-# Read current LED configuration from keyboard EEPROM
+# Switch onboard EEPROM profile (0..3)
+gamakay profile 1
+
+# Read current profile and LED configuration from keyboard EEPROM
 gamakay status
 
 # Perform a hardware reset (fixes frozen keys/LED controller)
