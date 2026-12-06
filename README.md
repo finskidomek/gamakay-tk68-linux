@@ -23,8 +23,8 @@ No Wine, no Windows VM, no Electron bloat, and no third-party Python packages �
 
 2. **Install the CLI tool**:
    ```bash
-   chmod +x gamakay
-   sudo cp gamakay /usr/local/bin/gamakay
+   chmod +x gamakay ledkey
+   sudo cp gamakay ledkey /usr/local/bin/
    ```
 
 ## Usage
@@ -55,3 +55,38 @@ gamakay reset
   - `0x07`: Set LED parameters (`getBufEi` checksum at byte 9: `0xFF - (sum(buf[1:9]) & 0xFF)`).
   - `0x87`: Get LED parameters from EEPROM.
 - **Color Mode Flags**: `0x06` = `DAZZLE` (rainbow), `0x07` = `NORMAL` (solid RGB; pure white `#ffffff` is safely clamped to `#fafefa` matching official firmware behavior).
+
+## Live Hardware Temperature & Load RGB (`ledkey`)
+
+Want your keyboard to automatically glow **cyan** when cool, **yellow** when warming up, **red** under load, and **purple** at peak temperatures — all natively on Linux without any background bloat?
+
+**`ledkey`** is a simple, plug-and-play console tool included in this repository. Even if you have never configured hardware monitoring on Linux before, you can link your keyboard lighting to **any CPU/GPU temperature sensor** or **CPU usage (%)** in seconds!
+
+### 1. Find Your Sensor Name
+Run this command to see all sensors on your PC with their current temperatures:
+```bash
+ledkey --list-sensors
+```
+Look for names like `Tctl` or `Package id 0` (CPU), `junction` or `edge` (GPU), or simply use `load` for CPU usage percentage.
+
+### 2. Run `ledkey`
+```bash
+# React to GPU temperature (runs live in your terminal, press Ctrl+C to stop)
+ledkey static auto junction
+
+# React to AMD Ryzen CPU temperature
+ledkey static auto Tctl
+
+# Breathing effect that changes color with CPU load (0–100%)
+ledkey breath auto load
+
+# One-shot solid color or rainbow animation
+ledkey static "#00ffff"
+ledkey breath rainbow
+
+# Want to keep using your terminal? Add & at the end to run in the background:
+ledkey static auto junction >/dev/null 2>&1 &
+```
+
+### Safe for Your Keyboard
+`ledkey` only updates the keyboard when a temperature/load threshold is crossed (with built-in hysteresis), protecting your keyboard's onboard EEPROM memory from unnecessary writes.

@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""
+ledkey — Dynamic Hardware Sensor & Load RGB Daemon/CLI for GamaKay TK68 / LK67
+Part of gamakay-tk68-linux (v1.3.0). Zero external dependencies.
+"""
+
+import argparse
+import glob
+import os
+import subprocess
+import sys
+import time
+
+# Domyślne progi temperatury (°C): (próg_górny, kolor_hex, opis)
+TEMP_LEVELS = [
+    (45.0, "#00ffff", "Cool (< 45°C)"),
+    (55.0, "#ffff00", "Warm (45–54°C)"),
+    (70.0, "#ff0000", "Hot (55–69°C)"),
+    (999.0, "#a855f7", "Peak (>= 70°C)"),
+]
+
+# Domyślne progi obciążenia CPU (%): (próg_górny, kolor_hex, opis)
+LOAD_LEVELS = [
+    (25.0, "#00ffff", "Idle (< 25%)"),
+    (55.0, "#00ff00", "Normal (25–54%)"),
+    (80.0, "#ffff00", "High (55–79%)"),
+    (999.0, "#ff0000", "Full Load (>= 80%)"),
+]
+
+def list_available_sensors():
+    found = []
+    for hwmon in sorted(glob.glob("/sys/class/hwmon/hwmon*")):
+        chip = "unknown"
+        try:
+            chip = open(os.path.join(hwmon, "name")).read().strip()
+        except OSError:
+            pass
+        for inp in sorted(glob.glob(os.path.join(hwmon, "temp*_input"))):
+            base = inp[:-6]
+            label = os.path.basename(base)
+            try:
+                if os.path.exists(base + "_label"):
+                    label = open(base + "_label").read().strip()
+                val = int(open(inp).read().strip()) / 1000.0
+                found.append((chip, label, inp, val))
+            except OSError:
+                continue
+    return found
+
+def find_sensor_path(sensor_query):
+    q = sensor_query.strip().lower()
+    sensors = list_available_sensors()
+    # 1. Dokładne dopasowanie etykiety z `sensors` (np. Tctl, junction, edge, Composite)
+    for chip, label, path, _ in sensors:
+        if label.lower() == q or f"{chip}:{label}".lower() == q:
+            return path, f"{chip} ({label})"
+    # 2. Częściowe dopasowanie nazwy układu lub etykiety
+    for chip, label, path, _ in sensors:
+        if q in label.lower() or q in chip.lower():
+            return path, f"{chip} ({label})"
+    return None, None
+
+def read_cpu_load(prev_idle, prev_total):
+    with open("/proc/stat", "r", encoding="utf-8") as f:
+        fields = [float(x) for x in f.readline().split()[1:8]]
+    idle = fields[3] + fields[4]
+    total = sum(fields)
+    if prev_total == 0:
+        return 0.0, idle, total
+    diff_idle = idle - prev_idle
+    diff_total = total - prev_total
+    usage = 100.0 * (1.0 - diff_idle / diff_total) if diff_total > 0 else 0.0
+    return max(0.0, min(100.0, usage)), idle, total
+
+def apply_gamakay(effect, color_arg, brightness, speed):
+    if effect == "static" and color_arg.lower() != "rainbow":
+        cmd = ["gamakay", "color", color_arg, "-b", str(brightness)]
+    elif color_arg.lower() == "rainbow":
+        cmd = ["gamakay", "mode", effect, "-b", str(brightness), "-s", str(speed)]
+    else:
+        cmd = ["gamakay", "mode", effect, "-c", color_arg, "-b", str(brightness), "-s", str(speed)]
+    res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return res.returncode == 0
+
+def pick_level(val, levels, current_idx, hyst):
+    target_idx = 0
+    for idx, (limit, _, _) in enumerate(levels):
+        if val < limit:
+            target_idx = idx
+            break
+    if current_idx is None or target_idx == current_idx:
+        return target_idx
+    if target_idx < current_idx:
+        prev_limit = levels[target_idx][0]
+        if val > (prev_limit - hyst):
+            return current_idx
+    return target_idx
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="ledkey",
+        description='Dynamiczne sterowanie LED klawiatury GamaKay TK68: ledkey <efekt> <kolor|auto> [czujnik|load]',
+        epilog=(
+            "Przykłady:\n"
+            '  ledkey --list-sensors                  # pokaż dokładne nazwy czujników z systemu\n'
+            '  ledkey static "#00ffff"                # ustaw stały kolor\n'
+            '  ledkey breath rainbow                  # włącz animację tęczy\n'
+            '  ledkey static auto Tctl                # kolor zależny od temperatury CPU (Tctl)\n'
+            '  ledkey static auto junction            # kolor zależny od temperatury GPU (junction)\n'
+            '  ledkey breath auto load                # pulsowanie zależne od obciążenia CPU (%)\n'
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("effect", nargs="?", default="static", help="Tryb LED (static, breath, wave, neon, ripple, off...)")
+    parser.add_argument("color", nargs="?", default="#00ffff", help='Kolor #RRGGBB, "rainbow" lub "auto" dla trybu czujnika')
+    parser.add_argument("sensor", nargs="?", default="Tctl", help='Nazwa czujnika z `sensors` (np. Tctl, junction, edge) lub "load"')
+    parser.add_argument("-i", "--interval", type=float, default=2.0, help="Interwał odczytu w sekundach (domyślnie 2.0)")
+    parser.add_argument("--hyst", type=float, default=2.0, help="Histereza przy spadku wartości (domyślnie 2.0)")
+    parser.add_argument("-b", "--brightness", type=int, default=4, help="Jasność 0..4 (domyślnie 4)")
+    parser.add_argument("-s", "--speed", type=int, default=3, help="Prędkość efektu 0..4 (domyślnie 3)")
+    parser.add_argument("--list-sensors", action="store_true", help="Wypisz wykryte nazwy czujników (jak w `sensors`)")
+
+    args = parser.parse_args()
+
+    if args.list_sensors:
+        print("Wykryte czujniki temperatury (użyj nazwy z kolumny [Czujnik]):")
+        for chip, label, _, val in list_available_sensors():
+            print(f"  [{label}]  (układ: {chip}, aktualnie: {val:.1f}°C)")
+        print("  [load]   (obciążenie CPU w %)")
+        return
+
+    # Tryb jednorazowy (bez "auto")
+    if args.color.lower() != "auto":
+        if apply_gamakay(args.effect, args.color, args.brightness, args.speed):
+            print(f"Ustawiono: efekt='{args.effect}', kolor='{args.color}'")
+        else:
+            print("Błąd komunikacji z klawiaturą GamaKay TK68.", file=sys.stderr)
+            sys.exit(1)
+        return
+
+    # Tryb dynamiczny ("auto" + czujnik lub load)
+    is_load = args.sensor.lower() == "load"
+    sensor_path = None
+    sensor_desc = "CPU Load (%)"
+
+    if not is_load:
+        sensor_path, sensor_desc = find_sensor_path(args.sensor)
+        if not sensor_path:
+            print(f"Nie znaleziono czujnika '{args.sensor}'. Uruchom `ledkey --list-sensors`, aby sprawdzić nazwy.", file=sys.stderr)
+            sys.exit(1)
+
+    levels = LOAD_LEVELS if is_load else TEMP_LEVELS
+    unit = "%" if is_load else "°C"
+    print(f"Start ledkey: efekt='{args.effect}', źródło='{sensor_desc}', interwał={args.interval}s, histereza={args.hyst}{unit}")
+
+    current_idx = None
+    prev_idle = 0.0
+    prev_total = 0.0
+
+    try:
+        while True:
+            if is_load:
+                val, prev_idle, prev_total = read_cpu_load(prev_idle, prev_total)
+            else:
+                try:
+                    val = int(open(sensor_path).read().strip()) / 1000.0
+                except OSError:
+                    time.sleep(args.interval)
+                    continue
+
+            new_idx = pick_level(val, levels, current_idx, args.hyst)
+            if new_idx != current_idx:
+                _, hex_col, desc = levels[new_idx]
+                if apply_gamakay(args.effect, hex_col, args.brightness, args.speed):
+                    print(f"[{sensor_desc}: {val:.1f}{unit}] -> {desc} ({hex_col})")
+                    current_idx = new_idx
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        print("\nZatrzymano ledkey.")
+
+if __name__ == "__main__":
+    main()
