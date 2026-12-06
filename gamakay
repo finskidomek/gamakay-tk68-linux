@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-GamaKay TK68 (0461:4002 / 0461:4003) Linux CLI Controller (v1.2.0)
-Zero-dependency hardware reset, RGB color, lighting effects & EEPROM status via Linux hidraw ioctl.
+GamaKay TK68 (0461:4002 / 0461:4003) Linux CLI Controller (v1.4.0)
+Zero-dependency hardware reset, RGB color, lighting effects, profiles & EEPROM status via Linux hidraw ioctl.
 """
 
 import argparse
@@ -17,12 +17,14 @@ PRODUCT_IDS = ("00004002", "00004003")
 HIDIOCSFEATURE_65 = 0xC0414806
 HIDIOCGFEATURE_65 = 0xC0414807
 
-CMD_RESET_HARD   = 0x02
+CMD_RESET = 0x02
+CMD_SET_PROFILE = 0x05
+CMD_GET_PROFILE = 0x85
 CMD_SET_LEDPARAM = 0x07
 CMD_GET_LEDPARAM = 0x87
 
-DAZZLE = 6
-NORMAL = 7
+DAZZLE = 0x06
+NORMAL = 0x07
 
 EFFECTS = {
     "off": 0,
@@ -38,143 +40,211 @@ EFFECTS = {
     "sine": 10,
     "kaleidoscope": 11,
     "linewave": 12,
-    "laser": 14,
-    "circle": 15,
-    "dazzling": 16,
+    "laser": 13,
+    "circle": 14,
+    "dazzling": 15,
 }
 
-def find_control_device():
-    for sys_path in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
-        uevent_path = os.path.join(sys_path, "device", "uevent")
-        try:
-            with open(uevent_path, "r", encoding="utf-8") as f:
-                content = f.read().upper()
-            if VENDOR_ID in content and any(pid in content for pid in PRODUCT_IDS) and "INPUT0" in content:
-                return os.path.join("/dev", os.path.basename(sys_path))
-        except OSError:
+
+def find_device():
+    for path in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
+        uevent_path = os.path.join(path, "device", "uevent")
+        if not os.path.exists(uevent_path):
             continue
+        with open(uevent_path, "r", encoding="utf-8", errors="ignore") as f:
+            uevent = f.read().upper()
+        if VENDOR_ID in uevent and any(pid in uevent for pid in PRODUCT_IDS):
+            if "INPUT0" in uevent:
+                return "/dev/" + os.path.basename(path)
     return None
 
-def build_packet_se(payload_bytes):
+
+def build_packet_se(payload):
     buf = bytearray(65)
-    buf[0] = 0x00
-    for idx, val in enumerate(payload_bytes):
-        if idx < 7:
-            buf[idx + 1] = val & 0xFF
-    buf[8] = (0xFF - (sum(buf[1:8]) & 0xFF)) & 0xFF
+    for i, val in enumerate(payload):
+        buf[i + 1] = val & 0xFF
+    chk = 0xFF - (sum(buf[1:8]) & 0xFF)
+    buf[8] = chk & 0xFF
     return buf
 
-def build_packet_ei(payload_bytes):
+
+def build_packet_ei(payload):
     buf = bytearray(65)
-    buf[0] = 0x00
-    for idx, val in enumerate(payload_bytes):
-        if idx < 8:
-            buf[idx + 1] = val & 0xFF
-    buf[9] = (0xFF - (sum(buf[1:9]) & 0xFF)) & 0xFF
+    for i, val in enumerate(payload):
+        buf[i + 1] = val & 0xFF
+    chk = 0xFF - (sum(buf[1:9]) & 0xFF)
+    buf[9] = chk & 0xFF
     return buf
 
-def send_feature(dev_path, buf, read_reply=False):
+
+def send_feature(dev_path, packet, read_reply=False):
     fd = os.open(dev_path, os.O_RDWR)
     try:
-        fcntl.ioctl(fd, HIDIOCSFEATURE_65, buf)
+        fcntl.ioctl(fd, HIDIOCSFEATURE_65, packet)
         if read_reply:
             time.sleep(0.08)
             reply = bytearray(65)
-            reply[0] = 0x00
             fcntl.ioctl(fd, HIDIOCGFEATURE_65, reply)
             return reply
+        return None
     finally:
         os.close(fd)
-    return None
+
 
 def parse_color(color_str):
     s = color_str.strip().lstrip("#")
-    if len(s) == 6:
-        r, g, b = int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
-    else:
-        parts = [int(x) for x in color_str.replace(",", " ").split()]
-        if len(parts) != 3:
-            raise ValueError("Podaj kolor jako #RRGGBB (np. #00ffff) lub R,G,B (np. 0,255,255)")
+    if "," in s:
+        parts = [int(p.strip()) for p in s.split(",")]
+        if len(parts) != 3 or any(not (0 <= c <= 255) for c in parts):
+            raise ValueError("Kolor RGB musi mieć 3 wartości 0..255 (np. 255,0,128)")
         r, g, b = parts
-    if (r, g, b) == (255, 255, 255):
-        r, g, b = 250, 254, 250
-    return max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b))
+    elif len(s) == 6:
+        r = int(s[0:2], 16)
+        g = int(s[2:4], 16)
+        b = int(s[4:6], 16)
+    else:
+        raise ValueError("Nieprawidłowy kolor. Użyj #RRGGBB (np. #00ffff) lub R,G,B (np. 0,255,255)")
+
+    if r == 255 and g == 255 and b == 255:
+        r, g, b = 0xFA, 0xFE, 0xFA
+    return r, g, b
+
+
+def cmd_reset(dev):
+    pkt = build_packet_se([CMD_RESET])
+    send_feature(dev, pkt)
+    print(f"Wysłano sprzętowy reset (0x02) do {dev}.")
+
+
+def cmd_profile(dev, profile_id):
+    if not (0 <= profile_id <= 3):
+        print("Błąd: profil musi być z zakresu 0..3.", file=sys.stderr)
+        sys.exit(1)
+    pkt = build_packet_se([CMD_SET_PROFILE, profile_id])
+    send_feature(dev, pkt)
+    print(f"Przełączono aktywny profil EEPROM na: {profile_id}")
+
+
+def cmd_color(dev, color_str, brightness):
+    r, g, b = parse_color(color_str)
+    pkt = build_packet_ei([
+        CMD_SET_LEDPARAM,
+        EFFECTS["static"],
+        2,
+        brightness,
+        NORMAL,
+        r,
+        g,
+        b,
+    ])
+    send_feature(dev, pkt)
+    print(f"Ustawiono kolor #{r:02x}{g:02x}{b:02x} (jasność: {brightness}/4).")
+
+
+def cmd_mode(dev, mode_name, color_str, speed, brightness):
+    mode_id = EFFECTS[mode_name]
+    hw_speed = 5 - speed
+    if color_str:
+        r, g, b = parse_color(color_str)
+        flag = NORMAL
+        color_desc = f"kolor #{r:02x}{g:02x}{b:02x}"
+    else:
+        r, g, b = 255, 0, 0
+        flag = DAZZLE
+        color_desc = "tęcza (DAZZLE)"
+
+    pkt = build_packet_ei([
+        CMD_SET_LEDPARAM,
+        mode_id,
+        hw_speed,
+        brightness,
+        flag,
+        r,
+        g,
+        b,
+    ])
+    send_feature(dev, pkt)
+    print(f"Ustawiono tryb '{mode_name}' ({color_desc}, jasność: {brightness}/4, prędkość: {speed}/4).")
+
 
 def cmd_status(dev):
-    rep = send_feature(dev, build_packet_se([CMD_GET_LEDPARAM]), read_reply=True)
+    prof_rep = send_feature(dev, build_packet_se([CMD_GET_PROFILE]), read_reply=True)
+    led_rep = send_feature(dev, build_packet_se([CMD_GET_LEDPARAM]), read_reply=True)
+
     print("\n=== GamaKay TK68 (0461:4002) ===")
     print(f"  Interfejs : {dev}")
-    if rep and rep[1] == CMD_GET_LEDPARAM:
-        mode_id = rep[2]
+
+    if prof_rep and prof_rep[1] == CMD_GET_PROFILE:
+        print(f"  Profil    : {prof_rep[2]} (zakres 0..3)")
+
+    if led_rep and led_rep[1] == CMD_GET_LEDPARAM:
+        mode_id = led_rep[2]
         mode_name = next((k for k, v in EFFECTS.items() if v == mode_id), f"unknown({mode_id})")
-        speed = 5 - rep[3]
-        brightness = rep[4]
-        is_rainbow = (rep[5] & 0x0F) == DAZZLE
-        r, g, b = rep[6], rep[7], rep[8]
+        speed = 5 - led_rep[3]
+        brightness = led_rep[4]
+        is_rainbow = (led_rep[5] & 0x0F) == DAZZLE
+        r, g, b = led_rep[6], led_rep[7], led_rep[8]
         color_txt = "tęcza (DAZZLE)" if is_rainbow else f"#{r:02x}{g:02x}{b:02x}"
         print(f"  Tryb LED  : {mode_name}")
         print(f"  Kolor     : {color_txt}")
         print(f"  Jasność   : {brightness}/4")
         print(f"  Prędkość  : {speed}/4")
+
     print("\nPrzykłady użycia:")
     print('  gamakay color "#00ffff"              # stały kolor RGB')
     print('  gamakay mode breath -c "#ff0055"     # efekt w wybranym kolorze')
     print('  gamakay mode wave -s 3 -b 4          # animacja tęczy (prędkość 3, jasność 4)')
+    print('  gamakay profile 1                    # zmiana profilu EEPROM (0..3)')
     print('  gamakay reset                        # sprzętowy reset klawiatury\n')
 
-def cmd_reset(dev):
-    send_feature(dev, build_packet_se([CMD_RESET_HARD]))
-    print("Wysłano sprzętowy reset klawiatury GamaKay TK68.")
-
-def cmd_led(dev, mode, rgb=None, brightness=4, speed=3, rainbow=False):
-    mode_id = EFFECTS[mode]
-    b_val = max(0, min(4, brightness))
-    s_val = 5 - max(0, min(4, speed))
-    dazzle_flag = DAZZLE if (rainbow or rgb is None) else NORMAL
-    r, g, b = rgb if rgb is not None else (0, 255, 255)
-
-    buf = build_packet_ei([CMD_SET_LEDPARAM, mode_id, s_val, b_val, dazzle_flag, r, g, b])
-    send_feature(dev, buf)
-
-    color_info = "tęcza" if dazzle_flag == DAZZLE else f"#{r:02x}{g:02x}{b:02x}"
-    print(f"Ustawiono tryb '{mode}' (kolor: {color_info}, jasność: {b_val}/4, prędkość: {5 - s_val}/4).")
 
 def main():
     parser = argparse.ArgumentParser(
         prog="gamakay",
-        description="Sterownik CLI dla klawiatury GamaKay TK68 (reset, kolory RGB, tryby LED).",
+        description="Natywny sterownik CLI dla klawiatury GamaKay TK68 (0461:4002) na Linuksa",
     )
-    subparsers = parser.add_subparsers(dest="command")
+    sub = parser.add_subparsers(dest="cmd")
 
-    subparsers.add_parser("reset", help="Sprzętowy reset klawiatury (naprawia zawieszone klawisze/LED)")
-    subparsers.add_parser("status", help="Odczytaj bieżący tryb LED i kolor z pamięci EEPROM")
+    sub.add_parser("reset", help="Wykonaj sprzętowy reset klawiatury (domyślnie)")
+    sub.add_parser("status", help="Odczytaj aktualny profil i stan LED z pamięci klawiatury")
 
-    p_color = subparsers.add_parser("color", help="Ustaw jednolity kolor RGB (np. #00ffff lub 255,0,128)")
-    p_color.add_argument("value", help="Kolor w formacie #RRGGBB lub R,G,B")
-    p_color.add_argument("-b", "--brightness", type=int, default=4, help="Jasność 0..4 (domyślnie 4)")
+    p_prof = sub.add_parser("profile", help="Przełącz profil w pamięci EEPROM klawiatury (0..3)")
+    p_prof.add_argument("id", type=int, choices=[0, 1, 2, 3], help="Numer profilu (0..3)")
 
-    p_mode = subparsers.add_parser("mode", help="Ustaw tryb animacji LED")
-    p_mode.add_argument("name", choices=list(EFFECTS.keys()), help="Nazwa trybu podświetlenia")
-    p_mode.add_argument("-c", "--color", help="Opcjonalny kolor #RRGGBB (brak = tryb tęczy)")
-    p_mode.add_argument("-b", "--brightness", type=int, default=4, help="Jasność 0..4 (domyślnie 4)")
-    p_mode.add_argument("-s", "--speed", type=int, default=3, help="Prędkość 0..4 (domyślnie 3)")
+    p_col = sub.add_parser("color", help="Ustaw jednolity kolor RGB (np. '#00ffff' lub '0,255,255')")
+    p_col.add_argument("value", help="Kolor w formacie #RRGGBB lub R,G,B")
+    p_col.add_argument("-b", "--brightness", type=int, choices=range(0, 5), default=4, help="Jasność 0..4 (domyślnie 4)")
+
+    p_mode = sub.add_parser("mode", help="Ustaw animowany tryb podświetlenia LED")
+    p_mode.add_argument("name", choices=list(EFFECTS.keys()), help="Nazwa efektu")
+    p_mode.add_argument("-c", "--color", default=None, help="Opcjonalny kolor #RRGGBB lub R,G,B (brak = tęcza)")
+    p_mode.add_argument("-s", "--speed", type=int, choices=range(0, 5), default=3, help="Prędkość animacji 0..4 (domyślnie 3)")
+    p_mode.add_argument("-b", "--brightness", type=int, choices=range(0, 5), default=4, help="Jasność 0..4 (domyślnie 4)")
 
     args = parser.parse_args()
-    dev = find_control_device()
+    dev = find_device()
     if not dev:
-        print("Nie wykryto interfejsu sterującego GamaKay TK68 (0461:4002).", file=sys.stderr)
+        print("Nie znaleziono klawiatury GamaKay TK68 (0461:4002) w /dev/hidraw*.", file=sys.stderr)
         sys.exit(1)
 
-    if args.command == "status":
-        cmd_status(dev)
-    elif args.command == "color":
-        rgb = parse_color(args.value)
-        cmd_led(dev, "static", rgb=rgb, brightness=args.brightness, rainbow=False)
-    elif args.command == "mode":
-        rgb = parse_color(args.color) if args.color else None
-        cmd_led(dev, args.name, rgb=rgb, brightness=args.brightness, speed=args.speed, rainbow=(rgb is None))
-    else:
-        cmd_reset(dev)
+    try:
+        if args.cmd in (None, "reset"):
+            cmd_reset(dev)
+        elif args.cmd == "status":
+            cmd_status(dev)
+        elif args.cmd == "profile":
+            cmd_profile(dev, args.id)
+        elif args.cmd == "color":
+            cmd_color(dev, args.value, args.brightness)
+        elif args.cmd == "mode":
+            cmd_mode(dev, args.name, args.color, args.speed, args.brightness)
+    except PermissionError:
+        print(f"Brak uprawnień do {dev}. Zainstaluj regułę udev lub uruchom z sudo.", file=sys.stderr)
+        sys.exit(1)
+    except ValueError as e:
+        print(f"Błąd: {e}", file=sys.stderr)
+        sys.exit(1)
+
 
 if __name__ == "__main__":
     main()
