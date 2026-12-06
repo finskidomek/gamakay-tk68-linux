@@ -12,6 +12,7 @@ No Wine, no Windows VM, no Electron bloat, and no third-party Python packages â€
 - **Brightness & Speed Control**: Adjust brightness (`0..4`) and animation speed (`0..4`).
 - **Live EEPROM Status Readout**: Read the currently active LED mode, color, brightness, and speed directly from keyboard memory (`0x87`).
 - **Hardware Reset**: Instantly recover frozen keys or stuck lighting states (`0x02`) without unplugging the USB cable.
+- **Bonus Live Hardware Telemetry (`ledkey`)**: For hardware enthusiasts and monitoring fans â€” a standalone console app that dynamically syncs keyboard lighting in real time with any CPU/GPU temperature sensor (`sensors`) or CPU load (%).
 
 ## Installation
 
