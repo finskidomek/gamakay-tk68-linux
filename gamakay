@@ -110,7 +110,7 @@ def parse_color(color_str):
     return r, g, b
 
 
-def cmd_reset(dev):
+def cmd_status(dev):
     pkt = build_packet_se([CMD_RESET])
     send_feature(dev, pkt)
     print(f"Wysłano sprzętowy reset (0x02) do {dev}.")
@@ -167,7 +167,7 @@ def cmd_mode(dev, mode_name, color_str, speed, brightness):
     print(f"Ustawiono tryb '{mode_name}' ({color_desc}, jasność: {brightness}/4, prędkość: {speed}/4).")
 
 
-def cmd_status(dev):
+def cmd_reset(dev):
     prof_rep = send_feature(dev, build_packet_se([CMD_GET_PROFILE]), read_reply=True)
     led_rep = send_feature(dev, build_packet_se([CMD_GET_LEDPARAM]), read_reply=True)
 
@@ -190,10 +190,17 @@ def cmd_status(dev):
         print(f"  Jasność   : {brightness}/4")
         print(f"  Prędkość  : {speed}/4")
 
+    print("\nPrzełączniki:")
+    print("  -c, --color <#RRGGBB|R,G,B>  kolor efektu (brak = tęcza DAZZLE)")
+    print("  -b, --brightness <0..4>      jasność podświetlenia (0 = wył., 4 = maks.)")
+    print("  -s, --speed <0..4>           prędkość animacji (0 = najwolniej, 4 = najszybciej)")
+    print("\nDostępne tryby (gamakay mode <tryb>):")
+    print("  off, static, breath, neon, wave, ripple, raindrop, snake,")
+    print("  press, converge, sine, kaleidoscope, linewave, laser, circle, dazzling")
     print("\nPrzykłady użycia:")
-    print('  gamakay color "#00ffff"              # stały kolor RGB')
-    print('  gamakay mode breath -c "#ff0055"     # efekt w wybranym kolorze')
-    print('  gamakay mode wave -s 3 -b 4          # animacja tęczy (prędkość 3, jasność 4)')
+    print('  gamakay color "#00ffff" -b 4         # stały kolor RGB (jasność 4)')
+    print('  gamakay mode breath -c "#ff0055"     # pulsowanie w wybranym kolorze')
+    print('  gamakay mode wave -s 3 -b 4          # fala tęczy (prędkość 3, jasność 4)')
     print('  gamakay profile 1                    # zmiana profilu EEPROM (0..3)')
     print('  gamakay reset                        # sprzętowy reset klawiatury\n')
 
@@ -228,10 +235,10 @@ def main():
         sys.exit(1)
 
     try:
-        if args.cmd in (None, "reset"):
+        if args.cmd in (None, "status"):
             cmd_reset(dev)
-        elif args.cmd == "status":
-            cmd_status(dev)
+        elif args.cmd == "reset":
+            cmd_reset(dev)
         elif args.cmd == "profile":
             cmd_profile(dev, args.id)
         elif args.cmd == "color":
